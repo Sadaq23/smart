@@ -106,7 +106,7 @@ export async function evaluateBudget(
     const rows = await db.getAllFromIndex('txs', 'by-time', IDBKeyRange.lowerBound(minEpoch));
     let spentMinor = 0;
     for (const tx of rows) {
-      if (tx.b === bucket && tx.k === 0) {
+      if (tx.b === bucket && tx.k === 0 && !tx.d) {
         spentMinor = addMoney(spentMinor, tx.a);
       }
     }

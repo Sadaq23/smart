@@ -1,37 +1,44 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { t, type Lang } from '../../core/i18n/dict';
 import { formatMoney } from '../../core/money/money';
 import { BigButton } from '../../core/ui/BigButton';
 import { getCategories, getCategoryLabel } from './categories';
 import {
-  getTodayEntryCount,
+  restoreDeletedEntry,
   saveQuickEntry,
-  undoQuickEntry,
+  softDeleteEntry,
   type SavedEntry,
 } from './entry.service';
 
 interface QuickEntryProps {
   bucket: 0 | 1;
+  lang: Lang;
   onDataChanged: (savedKind?: 0 | 1) => void;
 }
 
-export function QuickEntry({ bucket, onDataChanged }: QuickEntryProps) {
+export function QuickEntry({ bucket, lang, onDataChanged }: QuickEntryProps) {
   const [kind, setKind] = useState<0 | 1 | null>(null);
+  const [method, setMethod] = useState<0 | 1>(0);
   const [amountInput, setAmountInput] = useState('');
   const [categoryId, setCategoryId] = useState<number | null>(null);
+  const [showNote, setShowNote] = useState(false);
   const [note, setNote] = useState('');
+  const [tapKey, setTapKey] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [lastSaved, setLastSaved] = useState<SavedEntry | null>(null);
-  const [undoBanner, setUndoBanner] = useState('');
-  const [todayCount, setTodayCount] = useState(0);
+  const [undoItem, setUndoItem] = useState<{ entry: SavedEntry; mode: 'saved' | 'deleted' } | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setKind(null);
     setErrorMsg('');
-    setLastSaved(null);
-    setUndoBanner('');
-    getTodayEntryCount(bucket).then(setTodayCount).catch(() => setTodayCount(0));
+    setUndoItem(null);
   }, [bucket]);
+
+  useEffect(() => {
+    if (!undoItem) return;
+    const timer = setTimeout(() => setUndoItem(null), 6000);
+    return () => clearTimeout(timer);
+  }, [undoItem]);
 
   function openForm(selectedKind: 0 | 1) {
     const defaults = getCategories(selectedKind, bucket);
@@ -39,104 +46,104 @@ export function QuickEntry({ bucket, onDataChanged }: QuickEntryProps) {
     setCategoryId(defaults[0]?.id ?? null);
     setAmountInput('');
     setNote('');
+    setShowNote(false);
     setErrorMsg('');
-    setUndoBanner('');
+    setTapKey(`tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
   }
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    if (kind === null || categoryId === null) return;
-
+    if (kind === null || categoryId === null || busy) return;
     setErrorMsg('');
     setBusy(true);
     try {
       const saved = await saveQuickEntry({
-        kind,
-        bucket,
-        amountInput,
-        categoryId,
-        note,
+        kind, bucket, method, amountInput, categoryId, note, idempotencyKey: tapKey,
       });
-      setLastSaved(saved);
-      setTodayCount(await getTodayEntryCount(bucket));
+      setUndoItem({ entry: saved, mode: 'saved' });
       setKind(null);
       setAmountInput('');
       setNote('');
       onDataChanged(saved.k);
     } catch (err) {
-      const code = err instanceof Error ? err.message : 'ERR_SAVE';
-      if (code === 'ERR_MONEY_INVALID' || code === 'ERR_ENTRY_POSITIVE_ONLY') {
-        setErrorMsg('Please enter an amount greater than 0 (e.g. 500).');
-      } else {
-        setErrorMsg('Could not save. Please check your entry and try again.');
-      }
+      const code = err instanceof Error ? err.message : '';
+      setErrorMsg(
+        code === 'ERR_MONEY_INVALID' || code === 'ERR_ENTRY_POSITIVE_ONLY'
+          ? 'Please enter an amount greater than 0 (e.g. 500).'
+          : 'Could not save. Please try again.'
+      );
     } finally {
       setBusy(false);
     }
   }
 
   async function handleUndo() {
-    if (!lastSaved) return;
+    if (!undoItem || busy) return;
     setBusy(true);
     try {
-      const removed = await undoQuickEntry(lastSaved.id);
-      if (removed) {
-        setUndoBanner('Last entry was removed.');
-        setLastSaved(null);
-        setTodayCount(await getTodayEntryCount(bucket));
-        onDataChanged();
+      if (undoItem.mode === 'saved') {
+        await softDeleteEntry(undoItem.entry.id);
+        setUndoItem({ entry: undoItem.entry, mode: 'deleted' });
+      } else {
+        await restoreDeletedEntry(undoItem.entry.id);
+        setUndoItem(null);
       }
+      onDataChanged();
     } finally {
       setBusy(false);
     }
   }
 
   const categories = kind !== null ? getCategories(kind, bucket) : [];
-  const modeLabel = bucket === 0 ? 'Business' : 'Personal';
 
   return (
     <section className="card" aria-label="Quick Entry">
-      <div className="status-row">
-        <span>{modeLabel} Entries Today</span>
-        <span>{todayCount}</span>
-      </div>
-
-      {lastSaved && (
+      {undoItem && (
         <div className="undo-box" role="status">
           <p className="undo-text">
-            Saved: <strong>{lastSaved.k === 1 ? 'IN' : 'OUT'}</strong>{' '}
-            {formatMoney(lastSaved.a, 'KES')} ({getCategoryLabel(lastSaved.c)})
+            {undoItem.mode === 'saved' ? 'Saved: ' : 'Removed to Trash: '}
+            <strong>{undoItem.entry.k === 1 ? 'IN' : 'OUT'}</strong>{' '}
+            {formatMoney(undoItem.entry.a, 'KES')} ({getCategoryLabel(undoItem.entry.c)})
           </p>
           <BigButton variant="neutral" onClick={handleUndo} disabled={busy}>
-            Undo Last Entry
+            {undoItem.mode === 'saved' ? t('undo', lang) : t('restore', lang)}
           </BigButton>
-        </div>
-      )}
-
-      {undoBanner && (
-        <div className="info-box" role="status">
-          {undoBanner}
         </div>
       )}
 
       {kind === null ? (
-        <div className="two-col-grid">
+        <div className="two-col-grid action-row-top">
           <BigButton variant="in" onClick={() => openForm(1)}>
-            + Money In
+            {t('moneyIn', lang)}
           </BigButton>
           <BigButton variant="out" onClick={() => openForm(0)}>
-            - Money Out
+            {t('moneyOut', lang)}
           </BigButton>
         </div>
       ) : (
         <form onSubmit={handleSave} className="entry-form">
           <h2 className="section-title">
-            {modeLabel}: {kind === 1 ? 'Money In' : 'Money Out'}
+            {kind === 1 ? t('moneyIn', lang) : t('moneyOut', lang)}
           </h2>
 
-          <label className="field-label" htmlFor="tx-amount">
-            How much? (KES)
-          </label>
+          <div className="two-col-grid">
+            <button
+              type="button"
+              className={`filter-btn ${method === 0 ? 'filter-btn-active' : ''}`}
+              onClick={() => setMethod(0)}
+            >
+              {t('cash', lang)}
+            </button>
+            <button
+              type="button"
+              className={`filter-btn ${method === 1 ? 'filter-btn-active' : ''}`}
+              onClick={() => setMethod(1)}
+            >
+              {t('mpesa', lang)}
+            </button>
+          </div>
+
+          <label className="field-label" htmlFor="tx-amount">How much? (KES)</label>
           <input
             id="tx-amount"
             className="big-input"
@@ -162,24 +169,26 @@ export function QuickEntry({ bucket, onDataChanged }: QuickEntryProps) {
             ))}
           </div>
 
-          <label className="field-label" htmlFor="tx-note">
-            Short Note (Optional)
-          </label>
-          <input
-            id="tx-note"
-            className="big-input"
-            type="text"
-            maxLength={120}
-            placeholder={bucket === 0 ? 'e.g. Sugar, KPLC, Supplier' : 'e.g. Milk, Medicine'}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-          />
-
-          {errorMsg && (
-            <div className="error-box" role="alert">
-              {errorMsg}
-            </div>
+          {!showNote ? (
+            <button type="button" className="text-link-btn" onClick={() => setShowNote(true)}>
+              + Add Short Note (Optional)
+            </button>
+          ) : (
+            <>
+              <label className="field-label" htmlFor="tx-note">Short Note</label>
+              <input
+                id="tx-note"
+                className="big-input"
+                type="text"
+                maxLength={120}
+                placeholder="e.g. Sugar, KPLC"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
+            </>
           )}
+
+          {errorMsg && <div className="error-box" role="alert">{errorMsg}</div>}
 
           <div className="two-col-grid">
             <BigButton type="button" variant="neutral" onClick={() => setKind(null)}>

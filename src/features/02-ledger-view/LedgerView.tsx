@@ -1,53 +1,42 @@
 import { useEffect, useState } from 'react';
 import { formatMoney } from '../../core/money/money';
 import { getCategoryLabel } from '../01-quick-entry/categories';
-import {
-  getLedgerSummary,
-  type LedgerFilter,
-  type LedgerSummary,
-} from './ledger.service';
+import { softDeleteEntry } from '../01-quick-entry/entry.service';
+import { getLedgerSummary, type LedgerFilter, type LedgerSummary } from './ledger.service';
 
 interface LedgerViewProps {
   bucket: 0 | 1;
   refreshTick: number;
+  onDataChanged: () => void;
 }
 
 function formatShortTime(epochSec: number): string {
   const d = new Date(epochSec * 1000);
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) +
+  return (
+    d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) +
     ' ' +
-    d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+    d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })
+  );
 }
 
-export function LedgerView({ bucket, refreshTick }: LedgerViewProps) {
+export function LedgerView({ bucket, refreshTick, onDataChanged }: LedgerViewProps) {
   const [filter, setFilter] = useState<LedgerFilter>('today');
   const [summary, setSummary] = useState<LedgerSummary>({
-    totalIn: 0,
-    totalOut: 0,
-    netBalance: 0,
-    allTimeBalance: 0,
-    rows: [],
+    totalIn: 0, totalOut: 0, netBalance: 0, allTimeBalance: 0,
+    cashBalance: 0, mpesaBalance: 0, rows: [],
   });
 
   useEffect(() => {
     getLedgerSummary(bucket, filter).then(setSummary).catch(() => {});
   }, [bucket, filter, refreshTick]);
 
-  const modeLabel = bucket === 0 ? 'Business' : 'Personal';
+  async function handleRemove(id: number) {
+    await softDeleteEntry(id);
+    onDataChanged();
+  }
 
   return (
-    <section className="card" aria-label="Ledger and Balance">
-      <div className="balance-hero">
-        <span className="balance-caption">{modeLabel} Balance Left</span>
-        <span
-          className={`balance-amount ${
-            summary.allTimeBalance >= 0 ? 'text-in' : 'text-out'
-          }`}
-        >
-          {formatMoney(summary.allTimeBalance, 'KES')}
-        </span>
-      </div>
-
+    <section className="card" aria-label="Simple Ledger">
       <div className="filter-bar" role="tablist" aria-label="Time Filter">
         {(['today', 'week', 'month'] as const).map((f) => (
           <button
@@ -74,10 +63,8 @@ export function LedgerView({ bucket, refreshTick }: LedgerViewProps) {
         </div>
       </div>
 
-      <h2 className="section-title">Simple Ledger</h2>
-
       {summary.rows.length === 0 ? (
-        <p className="empty-ledger">No {modeLabel.toLowerCase()} entries for this period yet.</p>
+        <p className="empty-ledger">No entries for this period yet.</p>
       ) : (
         <div className="ledger-table-wrap">
           <table className="ledger-table">
@@ -86,7 +73,8 @@ export function LedgerView({ bucket, refreshTick }: LedgerViewProps) {
                 <th>Date</th>
                 <th>Item</th>
                 <th>In / Out</th>
-                <th>Balance</th>
+                <th>Bal</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -94,14 +82,26 @@ export function LedgerView({ bucket, refreshTick }: LedgerViewProps) {
                 <tr key={row.id}>
                   <td className="col-date">{formatShortTime(row.t)}</td>
                   <td>
-                    <div className="col-cat">{getCategoryLabel(row.c)}</div>
+                    <div className="col-cat">
+                      {getCategoryLabel(row.c)}{' '}
+                      <span className="method-pill">{(row.m ?? 0) === 1 ? 'M-Pesa' : 'Cash'}</span>
+                    </div>
                     {row.n && <div className="col-note">{row.n}</div>}
                   </td>
                   <td className={row.k === 1 ? 'text-in col-num' : 'text-out col-num'}>
-                    {row.k === 1 ? '+' : '-'}
-                    {formatMoney(row.a, 'KES')}
+                    {row.k === 1 ? '+' : '-'}{formatMoney(row.a, 'KES')}
                   </td>
                   <td className="col-num">{formatMoney(row.runningBalance, 'KES')}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="trash-icon-btn"
+                      aria-label="Move to Trash"
+                      onClick={() => handleRemove(row.id)}
+                    >
+                      ×
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>

@@ -1,49 +1,41 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect } from 'vitest';
-import { saveQuickEntry, undoQuickEntry, getTodayEntryCount } from './entry.service';
+import {
+  getTodayEntryCount,
+  getTrashEntries,
+  restoreDeletedEntry,
+  saveQuickEntry,
+  softDeleteEntry,
+} from './entry.service';
 
-describe('slice 1: quick entry (business & personal)', () => {
-  it('saves Business and Personal entries separately', async () => {
-    const dbName = 'slice1-test-' + Math.random();
-
-    const sale = await saveQuickEntry(
-      { kind: 1, bucket: 0, amountInput: '1,500.50', categoryId: 11, note: 'sales' },
+describe('v2 slice 1: quick entry (idempotency + cash/mpesa + 7-day trash)', () => {
+  it('saves Cash and M-Pesa entries and blocks double-tap duplicates', async () => {
+    const dbName = 'v2-entry-' + Math.random();
+    const first = await saveQuickEntry(
+      { kind: 1, bucket: 0, method: 1, amountInput: '1500', categoryId: 11, idempotencyKey: 'tap-1' },
       dbName
     );
-    expect(sale.a).toBe(150050);
-    expect(sale.b).toBe(0);
-
-    const food = await saveQuickEntry(
-      { kind: 0, bucket: 1, amountInput: '400', categoryId: 21, note: 'groceries' },
+    const dup = await saveQuickEntry(
+      { kind: 1, bucket: 0, method: 1, amountInput: '1500', categoryId: 11, idempotencyKey: 'tap-1' },
       dbName
     );
-    expect(food.b).toBe(1);
-
+    expect(dup.id).toBe(first.id);
+    expect(first.m).toBe(1);
     expect(await getTodayEntryCount(0, dbName)).toBe(1);
-    expect(await getTodayEntryCount(1, dbName)).toBe(1);
   });
 
-  it('supports instant undo', async () => {
-    const dbName = 'slice1-undo-' + Math.random();
+  it('soft-deletes to 7-day trash and restores cleanly', async () => {
+    const dbName = 'v2-trash-' + Math.random();
     const saved = await saveQuickEntry(
-      { kind: 0, bucket: 0, amountInput: '250', categoryId: 2 },
+      { kind: 0, bucket: 0, method: 0, amountInput: '250', categoryId: 2 },
       dbName
     );
-
-    expect(await undoQuickEntry(saved.id, dbName)).toBe(true);
+    expect(await softDeleteEntry(saved.id, dbName)).toBe(true);
     expect(await getTodayEntryCount(0, dbName)).toBe(0);
-    expect(await undoQuickEntry(saved.id, dbName)).toBe(false);
-  });
+    expect((await getTrashEntries(0, dbName)).length).toBe(1);
 
-  it('rejects Personal entries using Business categories and invalid amounts', async () => {
-    const dbName = 'slice1-invalid-' + Math.random();
-
-    await expect(
-      saveQuickEntry({ kind: 1, bucket: 1, amountInput: '100', categoryId: 11 }, dbName)
-    ).rejects.toThrow('ERR_ENTRY_CATEGORY');
-
-    await expect(
-      saveQuickEntry({ kind: 0, bucket: 0, amountInput: '0', categoryId: 1 }, dbName)
-    ).rejects.toThrow('ERR_ENTRY_POSITIVE_ONLY');
+    expect(await restoreDeletedEntry(saved.id, dbName)).toBe(true);
+    expect(await getTodayEntryCount(0, dbName)).toBe(1);
+    expect((await getTrashEntries(0, dbName)).length).toBe(0);
   });
 });

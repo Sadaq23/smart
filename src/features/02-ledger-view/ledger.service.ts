@@ -13,6 +13,8 @@ export interface LedgerSummary {
   totalOut: number;
   netBalance: number;
   allTimeBalance: number;
+  cashBalance: number;
+  mpesaBalance: number;
   rows: LedgerRow[];
 }
 
@@ -40,15 +42,9 @@ export async function setActiveBucket(bucket: 0 | 1, dbName?: string): Promise<v
 
 function getPeriodStartEpoch(filter: LedgerFilter, nowSec: number): number {
   const d = new Date(nowSec * 1000);
-  if (filter === 'today') {
-    d.setHours(0, 0, 0, 0);
-  } else if (filter === 'week') {
-    d.setHours(0, 0, 0, 0);
-    d.setDate(d.getDate() - 6);
-  } else {
-    d.setHours(0, 0, 0, 0);
-    d.setDate(1);
-  }
+  if (filter === 'today') d.setHours(0, 0, 0, 0);
+  else if (filter === 'week') { d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - 6); }
+  else { d.setHours(0, 0, 0, 0); d.setDate(1); }
   return Math.floor(d.getTime() / 1000);
 }
 
@@ -62,12 +58,19 @@ export async function getLedgerSummary(
   try {
     const all = await db.getAllFromIndex('txs', 'by-time');
     const bucketRows = all
-      .filter((tx): tx is CompactTx & { id: number } => tx.b === bucket && typeof tx.id === 'number')
+      .filter((tx): tx is CompactTx & { id: number } =>
+        tx.b === bucket && !tx.d && typeof tx.id === 'number'
+      )
       .sort((a, b) => (a.t !== b.t ? a.t - b.t : a.id - b.id));
 
     let running = 0;
+    let cashBalance = 0;
+    let mpesaBalance = 0;
     const withBalance: LedgerRow[] = bucketRows.map((tx) => {
       running = tx.k === 1 ? addMoney(running, tx.a) : subtractMoney(running, tx.a);
+      const method = tx.m ?? 0;
+      if (method === 0) cashBalance = tx.k === 1 ? addMoney(cashBalance, tx.a) : subtractMoney(cashBalance, tx.a);
+      if (method === 1) mpesaBalance = tx.k === 1 ? addMoney(mpesaBalance, tx.a) : subtractMoney(mpesaBalance, tx.a);
       return { ...tx, runningBalance: running };
     });
 
@@ -86,6 +89,8 @@ export async function getLedgerSummary(
       totalOut,
       netBalance: subtractMoney(totalIn, totalOut),
       allTimeBalance: running,
+      cashBalance,
+      mpesaBalance,
       rows: periodRows.reverse(),
     };
   } finally {
